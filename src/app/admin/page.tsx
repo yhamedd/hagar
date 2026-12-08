@@ -12,6 +12,7 @@ import {
 } from "@/components/admin/shared";
 import Overview, { type AdminStats } from "@/components/admin/Overview";
 import BookingDrawer from "@/components/admin/BookingDrawer";
+import ServicesTab, { TechServices } from "@/components/admin/ServicesTab";
 import TechForm, { NEW_TECH, type TechDraft } from "@/components/admin/TechForm";
 
 // ────────────────────────────────────────────────────────
@@ -128,6 +129,7 @@ export default function AdminPage() {
   const [actionMessage, setActionMessage] = useState<{ text: string; error: boolean } | null>(null);
   const [editTech, setEditTech] = useState<TechDraft | null>(null);
   const [savingTech, setSavingTech] = useState(false);
+  const [servicesTech, setServicesTech] = useState<number | null>(null);
   const [togglingId, setTogglingId] = useState<number | null>(null);
   const [portalUsername, setPortalUsername] = useState("technicians");
   const [portalPassword, setPortalPassword] = useState("");
@@ -213,6 +215,8 @@ export default function AdminPage() {
   const af = useCallback((url: string, opts?: RequestInit) =>
     fetch(url, { credentials: "include", cache: "no-store", ...opts }), []);
 
+  const notify = useCallback((text: string, error = false) => setActionMessage({ text, error }), []);
+
   // ── Data loaders ──
   const loadBookings = useCallback(async () => {
     setLoadingBookings(true);
@@ -261,17 +265,22 @@ export default function AdminPage() {
     }
   }, [af, calFrom, calTo, calTech]);
 
+  // The price list used by the New Booking form; reloaded after a service is edited.
+  const loadCatalog = useCallback(() => {
+    fetch("/api/services", { cache: "no-store" })
+      .then((response) => response.ok ? response.json() : [])
+      .then((items) => setServiceCatalog(items))
+      .catch(() => setServiceCatalog([]));
+  }, []);
+
   // ── Init ──
   useEffect(() => {
     fetch("/api/admin/session", { credentials: "include", cache: "no-store" })
       .then((r) => r.json())
       .then((session) => setAuth(session.authenticated ? "ok" : "login"))
       .catch(() => setAuth("login"));
-    fetch("/api/services")
-      .then((response) => response.ok ? response.json() : [])
-      .then((items) => setServiceCatalog(items))
-      .catch(() => setServiceCatalog([]));
-  }, []);
+    loadCatalog();
+  }, [loadCatalog]);
 
   useEffect(() => {
     // Authenticated data loading is the external synchronization for this effect.
@@ -932,6 +941,7 @@ export default function AdminPage() {
                             >
                               {togglingId === t.id ? "…" : t.active ? "Deactivate" : "Reactivate"}
                             </button>
+                            <button onClick={() => setServicesTech(servicesTech === t.id ? null : t.id)} className={`text-xs transition-colors ${servicesTech === t.id ? "text-black font-medium" : "text-gray-400 hover:text-black"}`}>Services</button>
                             {techs.length > 0 && <button onClick={() => setEditTech({ ...t })} disabled={editTech !== null} className="text-xs text-gray-400 hover:text-black transition-colors">Edit</button>}
                             <button onClick={() => removeTech(t)} disabled={togglingId === t.id} className="text-xs text-gray-400 hover:text-red-600 transition-colors disabled:opacity-50">Remove</button>
                           </div>
@@ -942,6 +952,7 @@ export default function AdminPage() {
                           <Stat value={uc} label="Clients" color="bg-blue-50" />
                           <Stat value={rev > 0 ? fmtPrice(rev) : "—"} label="Revenue" color="bg-green-50" />
                         </div>
+                        {servicesTech === t.id && <TechServices af={af} notify={notify} technicianId={t.id} technicianName={t.name} category={t.category} onClose={() => setServicesTech(null)} />}
                       </div>
                     )}
                   </div>
@@ -950,6 +961,8 @@ export default function AdminPage() {
             </div>
           </section>
         )}
+
+        {tab === "services" && <ServicesTab af={af} notify={notify} onChanged={loadCatalog} />}
 
         {/* ═══════════════ SCHEDULE (BLOCKED) ═══════════════ */}
         {tab === "blocked" && (

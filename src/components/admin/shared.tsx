@@ -76,7 +76,7 @@ export interface BlockedDate {
 // ────────────────────────────────────────────────────────
 export const DAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-export type Tab = "overview" | "bookings" | "calendar" | "clients" | "technicians" | "blocked" | "manual";
+export type Tab = "overview" | "bookings" | "calendar" | "clients" | "technicians" | "services" | "blocked" | "manual";
 
 export const TABS: { key: Tab; label: string }[] = [
   { key: "overview", label: "Overview" },
@@ -84,6 +84,7 @@ export const TABS: { key: Tab; label: string }[] = [
   { key: "calendar", label: "Calendar" },
   { key: "clients", label: "Clients" },
   { key: "technicians", label: "Technicians" },
+  { key: "services", label: "Services" },
   { key: "blocked", label: "Schedule" },
   { key: "manual", label: "New Booking" },
 ];

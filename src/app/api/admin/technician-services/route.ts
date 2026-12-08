@@ -10,7 +10,13 @@ import { parseId } from "@/lib/validate";
 export async function GET(request: Request) {
   if (!(await getSession())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const technicianId = parseId(new URL(request.url).searchParams.get("technicianId"));
-  if (!technicianId) return NextResponse.json({ error: "Valid technicianId is required" }, { status: 400 });
+  // Without a technician, every technician's list comes back in one request.
+  if (!technicianId) {
+    const all = await db.select({ technicianId: technicianServices.technicianId, serviceId: technicianServices.serviceId }).from(technicianServices);
+    const byTechnician: Record<number, number[]> = {};
+    for (const row of all) (byTechnician[row.technicianId] ||= []).push(row.serviceId);
+    return NextResponse.json({ byTechnician });
+  }
   const rows = await db.select({ serviceId: technicianServices.serviceId }).from(technicianServices).where(eq(technicianServices.technicianId, technicianId));
   return NextResponse.json({ serviceIds: rows.map((row) => row.serviceId) });
 }
