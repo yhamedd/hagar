@@ -1,22 +1,25 @@
-"use client";
-
-import Script from "next/script";
-import { usePathname } from "next/navigation";
 import { SITE } from "@/lib/site";
 
-/** Loads the Google Ads tag on public pages only; staff screens are never measured. */
+/**
+ * The Google Ads tag, written into the page's <head> as plain HTML exactly as
+ * Google supplies it, so Google's own checker finds it without running the
+ * app. Staff screens load the script but are never measured.
+ */
 export default function GoogleTag() {
-  const pathname = usePathname() || "/";
-  if (pathname.startsWith("/admin") || pathname.startsWith("/technician")) return null;
   return (
     <>
-      <Script src={`https://www.googletagmanager.com/gtag/js?id=${SITE.googleAdsId}`} strategy="afterInteractive" />
-      <Script id="google-tag" strategy="afterInteractive">
-        {`window.dataLayer = window.dataLayer || [];
+      <script async src={`https://www.googletagmanager.com/gtag/js?id=${SITE.googleAdsId}`} />
+      <script
+        id="google-tag"
+        dangerouslySetInnerHTML={{
+          __html: `window.dataLayer = window.dataLayer || [];
 function gtag(){dataLayer.push(arguments);}
-gtag('js', new Date());
-gtag('config', '${SITE.googleAdsId}');`}
-      </Script>
+if (!/^\\/(admin|technician)(\\/|$)/.test(location.pathname)) {
+  gtag('js', new Date());
+  gtag('config', '${SITE.googleAdsId}');
+}`,
+        }}
+      />
     </>
   );
 }
