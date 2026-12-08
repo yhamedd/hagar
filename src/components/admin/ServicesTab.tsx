@@ -16,7 +16,8 @@ export interface AdminService {
 
 type Fetcher = (url: string, opts?: RequestInit) => Promise<Response>;
 type Notify = (text: string, error?: boolean) => void;
-type Draft = { id?: number; name: string; category: string; price: string; priceMax: string; duration: string; active: boolean };
+type Draft = { id?: number; name: string; category: string; price: string; priceMax: string; duration: string; active: boolean; technicianIds: number[] };
+type TechOption = { id: number; name: string; category: string };
 
 const CATEGORIES = [
   { key: "lashes", label: "Lashes" },
@@ -38,15 +39,17 @@ async function send(af: Fetcher, notify: Notify, url: string, opts: RequestInit,
   return false;
 }
 
-function ServiceForm({ draft, onChange, onSave, onCancel, saving }: { draft: Draft; onChange: (d: Draft) => void; onSave: () => void; onCancel: () => void; saving: boolean }) {
+function ServiceForm({ draft, techs, onChange, onSave, onCancel, saving }: { draft: Draft; techs: TechOption[]; onChange: (d: Draft) => void; onSave: () => void; onCancel: () => void; saving: boolean }) {
   const set = (patch: Partial<Draft>) => onChange({ ...draft, ...patch });
   const isNew = draft.id === undefined;
+  const offeredBy = techs.filter((t) => t.category === draft.category);
+  const toggleTech = (id: number) => set({ technicianIds: draft.technicianIds.includes(id) ? draft.technicianIds.filter((x) => x !== id) : [...draft.technicianIds, id] });
   return (
     <div className="space-y-3">
       <div className="grid sm:grid-cols-2 gap-3">
         <div><label className={labelCls}>Name</label><input value={draft.name} onChange={(e) => set({ name: e.target.value })} maxLength={200} placeholder="Service name" className={inputCls} /></div>
         <div><label className={labelCls}>Type</label>
-          <select aria-label="Service type" value={draft.category} onChange={(e) => set({ category: e.target.value })} className={inputCls}>
+          <select aria-label="Service type" value={draft.category} onChange={(e) => set({ category: e.target.value, technicianIds: techs.filter((t) => t.category === e.target.value).map((t) => t.id) })} className={inputCls}>
             {CATEGORIES.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
           </select>
         </div>
@@ -57,6 +60,14 @@ function ServiceForm({ draft, onChange, onSave, onCancel, saving }: { draft: Dra
         <div><label className={labelCls}>Minutes</label><input type="number" min={5} max={480} inputMode="numeric" aria-label="Duration in minutes" value={draft.duration} onChange={(e) => set({ duration: e.target.value })} className={inputCls} /></div>
       </div>
       <p className="text-[11px] text-gray-400">Fill in “Up to” only when the price is a range, e.g. 1,500–2,000 EGP.</p>
+      <div>
+        <label className={labelCls}>Offered by</label>
+        {draft.category === "extras" ? <p className="text-xs text-gray-400">Extras can be added to a booking with any technician.</p> : offeredBy.length === 0 ? <p className="text-xs text-gray-400">No technicians in this category yet.</p> : (
+          <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+            {offeredBy.map((t) => <label key={t.id} className="flex items-center gap-2 text-sm cursor-pointer"><input type="checkbox" checked={draft.technicianIds.includes(t.id)} onChange={() => toggleTech(t.id)} />{t.name}</label>)}
+          </div>
+        )}
+      </div>
       <label className="flex items-center gap-2 text-sm cursor-pointer"><input type="checkbox" checked={draft.active} onChange={(e) => set({ active: e.target.checked })} />Shown on the booking page</label>
       <div className="flex gap-2 pt-1">
         <button onClick={onSave} disabled={saving} className="h-9 px-4 bg-black text-white text-sm font-medium hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors">{saving ? "Saving…" : isNew ? "Add service" : "Save"}</button>
@@ -73,10 +84,17 @@ export default function ServicesTab({ af, notify, onChanged }: { af: Fetcher; no
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
 
+  const [techs, setTechs] = useState<TechOption[]>([]);
+  // Saved service lists per technician; a technician without one offers everything.
+  const [lists, setLists] = useState<Record<number, number[]>>({});
+
   const load = useCallback(async () => {
-    const r = await af("/api/admin/services");
-    if (r.ok) setItems(await r.json());
+    const [s, t, l] = await Promise.all([af("/api/admin/services"), af("/api/admin/technicians"), af("/api/admin/technician-services")]);
+    if (s.ok) setItems(await s.json());
+    if (t.ok) setTechs(await t.json());
+    if (l.ok) setLists((await l.json()).byTechnician || {});
   }, [af]);
+  const offering = (s: AdminService) => techs.filter((t) => t.category === s.category && (!lists[t.id]?.length || lists[t.id].includes(s.id)));
   useEffect(() => { const timer = window.setTimeout(load, 0); return () => window.clearTimeout(timer); }, [load]);
 
   const save = async () => {
@@ -85,7 +103,8 @@ export default function ServicesTab({ af, notify, onChanged }: { af: Fetcher; no
     if (!draft.name.trim()) return notify("Enter the service name", true);
     if (draft.price === "" || !Number.isInteger(price) || price < 0) return notify("Enter the price as a whole number", true);
     if (!Number.isInteger(duration) || duration < 5) return notify("Enter how many minutes the service takes", true);
-    const body = { id: draft.id, name: draft.name.trim(), category: draft.category, price, priceMax: draft.priceMax === "" ? null : Number(draft.priceMax), duration, active: draft.active };
+    const body = { id: draft.id, name: draft.name.trim(), category: draft.category, price, priceMax: draft.priceMax === "" ? null : Number(draft.priceMax), duration, active: draft.active, technicianIds: draft.category === "extras" ? undefined : draft.technicianIds };
+    if (body.technicianIds && draft.active && !body.technicianIds.length && techs.some((t) => t.category === draft.category)) return notify("Tick at least one technician who offers this service, or hide it", true);
     const isNew = draft.id === undefined;
     setSaving(true);
     try {
@@ -104,18 +123,18 @@ export default function ServicesTab({ af, notify, onChanged }: { af: Fetcher; no
     setBusyId(s.id);
     try { if (await send(af, notify, `/api/admin/services?id=${s.id}`, { method: "DELETE" }, "Could not delete the service")) { notify(`${s.name} deleted`); await load(); onChanged(); } } finally { setBusyId(null); }
   };
-  const edit = (s: AdminService) => setDraft({ id: s.id, name: s.name, category: s.category, price: s.price === null ? "" : String(s.price), priceMax: s.priceMax === null ? "" : String(s.priceMax), duration: String(s.duration), active: s.active });
+  const edit = (s: AdminService) => setDraft({ id: s.id, name: s.name, category: s.category, price: s.price === null ? "" : String(s.price), priceMax: s.priceMax === null ? "" : String(s.priceMax), duration: String(s.duration), active: s.active, technicianIds: offering(s).map((t) => t.id) });
 
   return (
     <section>
       <div className="flex items-center justify-between mb-4">
         <h2 className="text-lg font-medium">Services</h2>
-        <button onClick={() => setDraft({ name: "", category: "lashes", price: "", priceMax: "", duration: "60", active: true })} disabled={draft !== null} className="h-9 px-4 bg-black text-white text-sm font-medium hover:bg-gray-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">Add service</button>
+        <button onClick={() => setDraft({ name: "", category: "lashes", price: "", priceMax: "", duration: "60", active: true, technicianIds: techs.filter((t) => t.category === "lashes").map((t) => t.id) })} disabled={draft !== null} className="h-9 px-4 bg-black text-white text-sm font-medium hover:bg-gray-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">Add service</button>
       </div>
       {draft && draft.id === undefined && (
         <div className="bg-white border border-black p-4 mb-6">
           <h3 className="font-medium mb-4">New service</h3>
-          <ServiceForm draft={draft} onChange={setDraft} onSave={save} onCancel={() => setDraft(null)} saving={saving} />
+          <ServiceForm draft={draft} techs={techs} onChange={setDraft} onSave={save} onCancel={() => setDraft(null)} saving={saving} />
         </div>
       )}
       {items === null ? <p className="text-gray-400 text-sm py-8 text-center">Loading…</p> : CATEGORIES.map((c) => {
@@ -126,12 +145,12 @@ export default function ServicesTab({ af, notify, onChanged }: { af: Fetcher; no
             {rows.length === 0 ? <p className="text-gray-400 text-sm bg-white border border-gray-200 p-4">No services yet.</p> : (
               <div className="bg-white border border-gray-200 divide-y divide-gray-100">
                 {rows.map((s) => draft?.id === s.id ? (
-                  <div key={s.id} className="p-4"><ServiceForm draft={draft} onChange={setDraft} onSave={save} onCancel={() => setDraft(null)} saving={saving} /></div>
+                  <div key={s.id} className="p-4"><ServiceForm draft={draft} techs={techs} onChange={setDraft} onSave={save} onCancel={() => setDraft(null)} saving={saving} /></div>
                 ) : (
                   <div key={s.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2.5">
                     <div className="min-w-0 flex-1 basis-40">
                       <p className={`text-sm truncate ${s.active ? "" : "text-gray-400"}`}>{s.name}{!s.active && <span className="text-xs text-red-500 ml-2">(Hidden)</span>}</p>
-                      <p className="text-xs text-gray-400">{s.priceLabel} · {s.duration} min</p>
+                      <p className="text-xs text-gray-400">{s.priceLabel} · {s.duration} min{s.category !== "extras" && techs.length > 0 && ` · ${offering(s).length === techs.filter((t) => t.category === s.category).length ? "all technicians" : offering(s).map((t) => t.name).join(", ") || "no technician"}`}</p>
                     </div>
                     <div className="flex items-center gap-3 shrink-0">
                       <button onClick={() => toggle(s)} disabled={busyId === s.id} className="text-xs text-gray-400 hover:text-black transition-colors disabled:opacity-50">{busyId === s.id ? "…" : s.active ? "Hide" : "Show"}</button>

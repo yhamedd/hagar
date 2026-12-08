@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { and, asc, eq, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { bookings, services } from "@/db/schema";
+import { bookings, services, technicianServices, technicians } from "@/db/schema";
 import { getSession } from "@/lib/auth";
 import { parseId, sanitizeText, isValidServiceCategory } from "@/lib/validate";
 
@@ -50,6 +50,44 @@ function readFields(body: Record<string, unknown>): { error: string } | { fields
   return { fields };
 }
 
+class ServiceError extends Error {}
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Reads the optional list of technicians who should offer the service. */
+function readTechnicianIds(body: Record<string, unknown>): number[] | undefined {
+  if (!Array.isArray(body.technicianIds)) return undefined;
+  return [...new Set(body.technicianIds.filter((id: unknown): id is number => Number.isInteger(id)))];
+}
+
+/**
+ * Makes exactly the given technicians offer a lashes or nails service. A
+ * technician without a saved list offers everything in their category, so
+ * excluding one of them means saving a list of every other service.
+ */
+async function setOfferedBy(tx: Tx, service: { id: number; category: string }, technicianIds: number[]) {
+  if (service.category === "extras") return; // add-ons are offered by everyone
+  const [techs, siblings, links] = await Promise.all([
+    tx.select({ id: technicians.id, name: technicians.name }).from(technicians).where(and(eq(technicians.category, service.category), isNull(technicians.removedAt))),
+    tx.select({ id: services.id }).from(services).where(and(eq(services.category, service.category), ne(services.id, service.id))),
+    tx.select({ technicianId: technicianServices.technicianId, serviceId: technicianServices.serviceId }).from(technicianServices),
+  ]);
+  for (const tech of techs) {
+    const list = links.filter((link) => link.technicianId === tech.id).map((link) => link.serviceId);
+    const offers = list.length === 0 || list.includes(service.id);
+    const wanted = technicianIds.includes(tech.id);
+    if (wanted === offers) continue;
+    if (wanted) {
+      await tx.insert(technicianServices).values({ technicianId: tech.id, serviceId: service.id }).onConflictDoNothing();
+    } else if (list.length === 0) {
+      if (!siblings.length) throw new ServiceError(`${tech.name} would be left with no services`);
+      await tx.insert(technicianServices).values(siblings.map((s) => ({ technicianId: tech.id, serviceId: s.id })));
+    } else {
+      if (list.length === 1) throw new ServiceError(`${tech.name} would be left with no services`);
+      await tx.delete(technicianServices).where(and(eq(technicianServices.technicianId, tech.id), eq(technicianServices.serviceId, service.id)));
+    }
+  }
+}
+
 async function nameTaken(name: string, exceptId = 0): Promise<boolean> {
   const rows = await db.select({ id: services.id }).from(services)
     .where(and(sql`lower(${services.name}) = ${name.toLowerCase()}`, ne(services.id, exceptId))).limit(1);
@@ -74,17 +112,24 @@ export async function POST(request: Request) {
 
   // New services go to the end of their category unless a position is given.
   const last = await db.select({ max: sql<number>`coalesce(max(${services.sortOrder}), 0)::int` }).from(services).where(eq(services.category, fields.category));
-  const created = await db.insert(services).values({
-    name: fields.name,
-    category: fields.category,
-    price: fields.price,
-    priceMax,
-    priceLabel: priceLabel(fields.price, priceMax),
-    duration: fields.duration,
-    active: fields.active ?? true,
-    sortOrder: fields.sortOrder ?? (last[0]?.max || 0) + 10,
-  }).returning();
-  return NextResponse.json(created[0], { status: 201 });
+  const technicianIds = readTechnicianIds(body);
+  const { name, category, price, duration } = fields;
+  try {
+    const created = await db.transaction(async (tx) => {
+      const rows = await tx.insert(services).values({
+        name, category, price, priceMax, duration,
+        priceLabel: priceLabel(price, priceMax),
+        active: fields.active ?? true,
+        sortOrder: fields.sortOrder ?? (last[0]?.max || 0) + 10,
+      }).returning();
+      if (technicianIds) await setOfferedBy(tx, rows[0], technicianIds);
+      return rows[0];
+    });
+    return NextResponse.json(created, { status: 201 });
+  } catch (error) {
+    if (error instanceof ServiceError) return NextResponse.json({ error: error.message }, { status: 400 });
+    throw error;
+  }
 }
 
 export async function PUT(request: Request) {
@@ -111,14 +156,24 @@ export async function PUT(request: Request) {
   const renamed = fields.name !== undefined && fields.name !== current.name;
   if (renamed && await nameTaken(fields.name!, id)) return NextResponse.json({ error: "A service with this name already exists" }, { status: 409 });
 
+  const technicianIds = readTechnicianIds(body);
+  const recategorised = fields.category !== undefined && fields.category !== current.category;
+  try {
   const rows = await db.transaction(async (tx) => {
     const updated = await tx.update(services).set(updates).where(eq(services.id, id)).returning();
+    // Lists from the old category no longer apply to the service.
+    if (recategorised) await tx.delete(technicianServices).where(inArray(technicianServices.serviceId, [id]));
+    if (technicianIds) await setOfferedBy(tx, updated[0], technicianIds);
     // Bookings keep the service's name as text; carry a rename over so they
     // still match the service when they are edited later.
     if (renamed) await tx.update(bookings).set({ service: fields.name! }).where(and(eq(bookings.serviceId, id), eq(bookings.service, current.name)));
     return updated;
   });
   return NextResponse.json(rows[0]);
+  } catch (error) {
+    if (error instanceof ServiceError) return NextResponse.json({ error: error.message }, { status: 400 });
+    throw error;
+  }
 }
 
 /** Deletes a service that was never booked; one with bookings can only be hidden. */
