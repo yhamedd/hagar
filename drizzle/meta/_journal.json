@@ -113,6 +113,13 @@
       "when": 1784700600000,
       "tag": "0015_technician_removal",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1784700700000,
+      "tag": "0016_open_dates_day_hours",
+      "breakpoints": true
     }
   ]
 }

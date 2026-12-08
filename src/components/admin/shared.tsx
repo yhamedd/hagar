@@ -17,6 +17,7 @@ export interface Technician {
   endTime: string | null;
   slotInterval: number | null;
   fixedSlots: string[] | null;
+  dayHours?: Record<string, { start: string; end: string }> | null;
   active: boolean;
 }
 
@@ -56,6 +57,12 @@ export interface ClientRow {
 }
 
 export type ClientSort = "recent" | "name" | "bookings" | "spent" | "upcoming" | "lastBooking";
+
+export interface OpenDate {
+  id: number;
+  technicianId: number;
+  openDate: string;
+}
 
 export interface BlockedDate {
   id: number;

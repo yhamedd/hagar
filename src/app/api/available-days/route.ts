@@ -1,15 +1,14 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { blockedDates, bookings } from "@/db/schema";
+import { blockedDates, bookings, openDates } from "@/db/schema";
 import { eq, and, gte, lte, inArray } from "drizzle-orm";
 import {
   startOfMonth,
   endOfMonth,
   eachDayOfInterval,
-  getDay,
   format,
 } from "date-fns";
-import { generateTimeSlots, isDayAvailable } from "@/lib/slots";
+import { generateTimeSlots, scheduleForDate } from "@/lib/slots";
 import { cleanupStaleBookings } from "@/lib/cleanupBookings";
 import { parseId } from "@/lib/validate";
 import { appointmentFitsSchedule, hasBookingConflict } from "@/lib/bookingConflicts";
@@ -49,7 +48,7 @@ export async function GET(request: Request) {
 
   // The three lookups are independent, so run them together and fetch only
   // the columns and rows the availability maths actually uses.
-  const [tech, blocked, monthBookings] = await Promise.all([
+  const [tech, blocked, opened, monthBookings] = await Promise.all([
     findActiveTechnician(techId),
     db
     .select({ blockedDate: blockedDates.blockedDate })
@@ -61,6 +60,10 @@ export async function GET(request: Request) {
         lte(blockedDates.blockedDate, to)
       )
     ),
+    db
+    .select({ openDate: openDates.openDate })
+    .from(openDates)
+    .where(and(eq(openDates.technicianId, techId), gte(openDates.openDate, from), lte(openDates.openDate, to))),
     db
     .select({ bookingDate: bookings.bookingDate, bookingTime: bookings.bookingTime, duration: bookings.duration })
     .from(bookings)
@@ -78,29 +81,29 @@ export async function GET(request: Request) {
   }
 
   const blockedDateSet = new Set(blocked.map((b) => b.blockedDate));
+  const openedDateSet = new Set(opened.map((o) => o.openDate));
   // Group once instead of re-filtering the whole month for every day.
   const bookingsByDate = new Map<string, typeof monthBookings>();
   for (const booking of monthBookings) {
     bookingsByDate.set(booking.bookingDate, [...(bookingsByDate.get(booking.bookingDate) || []), booking]);
   }
 
-  const allSlots = generateTimeSlots(tech);
   const now = cairoNowParts();
 
   const days = eachDayOfInterval({ start: monthStart, end: monthEnd });
   const availableDays = days.map((day) => {
     const dateStr = format(day, "yyyy-MM-dd");
-    const dayOfWeek = getDay(day);
     const isPast = dateStr < now.date;
 
-    if (isPast || !isDayAvailable(tech, dayOfWeek) || blockedDateSet.has(dateStr)) {
+    const schedule = isPast || blockedDateSet.has(dateStr) ? null : scheduleForDate(tech, dateStr, openedDateSet.has(dateStr));
+    if (!schedule) {
       return { date: dateStr, available: false, slotsRemaining: 0 };
     }
 
     const dayBookings = bookingsByDate.get(dateStr) || [];
-    const slotsRemaining = allSlots.filter(
+    const slotsRemaining = generateTimeSlots(schedule).filter(
       (slot) =>
-        appointmentFitsSchedule(tech, slot) &&
+        appointmentFitsSchedule(schedule, slot) &&
         !hasBookingConflict(dayBookings, slot, duration) &&
         (dateStr !== now.date || slot > now.time)
     ).length;

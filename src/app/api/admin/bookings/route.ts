@@ -4,7 +4,8 @@ import { blockedDates, bookings, clients, services, technicians } from "@/db/sch
 import { and, asc, desc, eq, gte, ilike, inArray, lte, ne, or, sql } from "drizzle-orm";
 import { getSession } from "@/lib/auth";
 import { cleanupStaleBookings } from "@/lib/cleanupBookings";
-import { generateTimeSlots, isDayAvailable } from "@/lib/slots";
+import { generateTimeSlots, scheduleForDate } from "@/lib/slots";
+import { isDateOpened } from "@/lib/availability";
 import { appointmentFitsSchedule, hasBookingConflict } from "@/lib/bookingConflicts";
 import { isValidBookingStatus, isValidDate, isValidTime, normalizePhone, sanitizePhone, sanitizeText } from "@/lib/validate";
 import { isUniqueViolation } from "@/lib/dbErrors";
@@ -101,9 +102,9 @@ export async function PUT(request: Request) {
       if (slotChanged && (nextStatus === "confirmed" || nextStatus === "pending_deposit")) {
         const techRows = await tx.select().from(technicians).where(and(eq(technicians.id, nextTechnicianId), eq(technicians.active, true))).limit(1);
         const tech = techRows[0];
-        const weekday = new Date(`${nextDate}T00:00:00Z`).getUTCDay();
         const nextDuration = (safeUpdates.duration as number | undefined) ?? current.duration ?? 60;
-        if (!tech || !isDayAvailable(tech, weekday) || !generateTimeSlots(tech).includes(nextTime) || !appointmentFitsSchedule(tech, nextTime)) {
+        const schedule = tech ? scheduleForDate(tech, nextDate, await isDateOpened(tx, nextTechnicianId, nextDate)) : null;
+        if (!tech || !schedule || !generateTimeSlots(schedule).includes(nextTime) || !appointmentFitsSchedule(schedule, nextTime)) {
           throw new AdminBookingError("Time is outside the technician's schedule", 400);
         }
         if (body.technicianId !== undefined && nextTechnicianId !== current.technicianId) {
@@ -171,8 +172,8 @@ export async function POST(request: Request) {
         throw new AdminBookingError("Invalid service or extras for this technician", 400);
       }
       const duration = selectedService.duration + selectedExtras.reduce((sum, item) => sum + item.duration, 0);
-      const day = new Date(`${bookingDate}T00:00:00Z`).getUTCDay();
-      if (!isDayAvailable(tech, day) || !generateTimeSlots(tech).includes(bookingTime) || !appointmentFitsSchedule(tech, bookingTime)) throw new AdminBookingError("Time is outside the technician's schedule", 400);
+      const schedule = scheduleForDate(tech, bookingDate, await isDateOpened(tx, technicianId, bookingDate));
+      if (!schedule || !generateTimeSlots(schedule).includes(bookingTime) || !appointmentFitsSchedule(schedule, bookingTime)) throw new AdminBookingError("Time is outside the technician's schedule", 400);
       const unavailable = await tx.select({ id: blockedDates.id }).from(blockedDates).where(and(eq(blockedDates.technicianId, technicianId), eq(blockedDates.blockedDate, bookingDate))).limit(1);
       if (unavailable.length) throw new AdminBookingError("Technician is blocked on this date", 409);
       const collision = await tx.select({ bookingTime: bookings.bookingTime, duration: bookings.duration }).from(bookings).where(and(eq(bookings.technicianId, technicianId), eq(bookings.bookingDate, bookingDate), sql`${bookings.status} in ('confirmed', 'pending_deposit')`));

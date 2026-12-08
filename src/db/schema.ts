@@ -59,6 +59,8 @@ export const technicians = pgTable("technicians", {
   endTime: time("end_time"),
   slotInterval: integer("slot_interval").default(60),
   fixedSlots: jsonb("fixed_slots").$type<string[]>(),
+  // Hours that differ from startTime/endTime on particular weekdays (0 = Sunday).
+  dayHours: jsonb("day_hours").$type<Record<string, { start: string; end: string }>>(),
   active: boolean("active").notNull().default(true),
   // Set when an admin removes the technician for good. The row stays so past
   // bookings keep their technician; a removed technician is always inactive.
@@ -81,6 +83,16 @@ export const technicianServices = pgTable("technician_services", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => [
   uniqueIndex("technician_services_unique_idx").on(table.technicianId, table.serviceId),
+]);
+
+// Single dates a technician works although it is not one of their usual weekdays.
+export const openDates = pgTable("open_dates", {
+  id: serial("id").primaryKey(),
+  technicianId: integer("technician_id").references(() => technicians.id, { onDelete: "cascade" }).notNull(),
+  openDate: date("open_date").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("open_dates_technician_date_idx").on(table.technicianId, table.openDate),
 ]);
 
 // Blocked dates

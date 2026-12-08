@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
-import { blockedDates, technicians } from "@/db/schema";
+import { blockedDates, openDates, technicians } from "@/db/schema";
 import { and, asc, eq, gte } from "drizzle-orm";
 import { cairoNowParts } from "@/lib/cairoTime";
 import { getSession } from "@/lib/auth";
@@ -50,6 +50,9 @@ export async function POST(request: Request) {
   if (techExists.length === 0) {
     return NextResponse.json({ error: "Technician not found" }, { status: 404 });
   }
+
+  // Closing wins: a date opened specially for this technician is no longer open.
+  await db.delete(openDates).where(and(eq(openDates.technicianId, technicianId), eq(openDates.openDate, blockedDate)));
 
   const result = await db
     .insert(blockedDates)

@@ -3,15 +3,16 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { addDays, addMonths, addWeeks, endOfMonth, endOfWeek, format, startOfMonth, startOfWeek } from "date-fns";
 import { formatTime12h } from "@/lib/timeFormat";
-import { generateTimeSlots } from "@/lib/slots";
+import { generateTimeSlots, scheduleForDate } from "@/lib/slots";
 import type { ServiceCatalogItem } from "@/lib/serviceCatalog";
 import {
-  Badge, CANCELLED_STATUSES, DAY_LABELS, Pagination, RemindButton, STATUSES, Stat, TABS, TIME_OPTS,
+  Badge, CANCELLED_STATUSES, DAY_LABELS, Pagination, RemindButton, STATUSES, Stat, TABS,
   fmtDate, fmtPrice, inputCls, labelCls,
-  type BlockedDate, type BookingRow, type CalView, type ClientRow, type ClientSort, type Tab, type Technician,
+  type BlockedDate, type BookingRow, type CalView, type ClientRow, type ClientSort, type OpenDate, type Tab, type Technician,
 } from "@/components/admin/shared";
 import Overview, { type AdminStats } from "@/components/admin/Overview";
 import BookingDrawer from "@/components/admin/BookingDrawer";
+import TechForm, { NEW_TECH, type TechDraft } from "@/components/admin/TechForm";
 
 // ────────────────────────────────────────────────────────
 // Login Form
@@ -87,6 +88,10 @@ export default function AdminPage() {
   const [clientTotal, setClientTotal] = useState(0);
   const [clientPage, setClientPage] = useState(1);
   const [blocked, setBlocked] = useState<BlockedDate[]>([]);
+  const [opened, setOpened] = useState<OpenDate[]>([]);
+  const [oTech, setOTech] = useState(0);
+  const [oDate, setODate] = useState("");
+  const [oBusy, setOBusy] = useState(false);
   const [serviceCatalog, setServiceCatalog] = useState<ServiceCatalogItem[]>([]);
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [statsError, setStatsError] = useState(false);
@@ -103,7 +108,7 @@ export default function AdminPage() {
   // ── Active states ──
   const [updatingId, setUpdatingId] = useState<number | null>(null);
   const [actionMessage, setActionMessage] = useState<{ text: string; error: boolean } | null>(null);
-  const [editTech, setEditTech] = useState<Technician | null>(null);
+  const [editTech, setEditTech] = useState<TechDraft | null>(null);
   const [savingTech, setSavingTech] = useState(false);
   const [togglingId, setTogglingId] = useState<number | null>(null);
   const [portalUsername, setPortalUsername] = useState("technicians");
@@ -147,13 +152,20 @@ export default function AdminPage() {
   // ── Derived ──
   const allT = techs;
   const tName = useCallback((id: number) => allT.find((t) => t.id === id)?.name ?? "—", [allT]);
+  // Opened and closed dates in one list, soonest first.
+  const scheduleRows = useMemo(() => [
+    ...blocked.map((b) => ({ id: b.id, technicianId: b.technicianId, date: b.blockedDate, reason: b.reason, open: false })),
+    ...opened.map((o) => ({ id: o.id, technicianId: o.technicianId, date: o.openDate, reason: null as string | null, open: true })),
+  ].sort((a, b) => a.date.localeCompare(b.date) || a.technicianId - b.technicianId), [blocked, opened]);
   const mTechs = useMemo(() => mCat ? allT.filter((t) => t.category === mCat) : [], [allT, mCat]);
   const mSvcs = useMemo(() => mCat ? serviceCatalog.filter((service) => service.category === mCat) : [], [mCat, serviceCatalog]);
   // Only offer times the selected technician actually works, instead of every hour of the day.
   const mTimeOpts = useMemo(() => {
     const tech = allT.find((t) => t.id === mTech);
-    return tech ? generateTimeSlots(tech).map((v) => ({ v, l: formatTime12h(v) })) : [];
-  }, [allT, mTech]);
+    // Hours can differ by weekday, so the times follow the chosen date.
+    const schedule = tech && mDate ? scheduleForDate(tech, mDate, true) || tech : tech;
+    return schedule ? generateTimeSlots(schedule).map((v) => ({ v, l: formatTime12h(v) })) : [];
+  }, [allT, mTech, mDate]);
 
   // ── Calendar derived ──
   const calRange = useMemo(() => {
@@ -194,7 +206,11 @@ export default function AdminPage() {
   }, [af, bookingPage, fStatus, fTech, bookingQ]);
   const loadTechs = useCallback(async () => { const r = await af("/api/admin/technicians"); if (r.ok) setTechs(await r.json()); }, [af]);
   const loadPortal = useCallback(async () => { const r = await af("/api/admin/technician-portal"); if (r.ok) { const d = await r.json(); if (d) { setPortalUsername(d.username); setPortalActive(d.active); } } }, [af]);
-  const loadBlocked = useCallback(async () => { const r = await af("/api/admin/blocked-dates"); if (r.ok) setBlocked(await r.json()); }, [af]);
+  const loadBlocked = useCallback(async () => {
+    const [b, o] = await Promise.all([af("/api/admin/blocked-dates"), af("/api/admin/open-dates")]);
+    if (b.ok) setBlocked(await b.json());
+    if (o.ok) setOpened(await o.json());
+  }, [af]);
   const loadClients = useCallback(async () => {
     const query = new URLSearchParams({ search: clientQ, page: String(clientPage), pageSize: "25", sort: clientSort.by, dir: clientSort.dir });
     const r = await af(`/api/admin/clients?${query}`);
@@ -354,7 +370,8 @@ export default function AdminPage() {
 
   const saveTech = async () => {
     if (!editTech) return; setSavingTech(true);
-    try { if (await mutate("/api/admin/technicians", json("PUT", editTech), "Could not save technician")) { setEditTech(null); setActionMessage({ text: "Technician saved", error: false }); await loadTechs(); } } finally { setSavingTech(false); }
+    const isNew = editTech.id === undefined;
+    try { if (await mutate("/api/admin/technicians", json(isNew ? "POST" : "PUT", editTech), isNew ? "Could not add technician" : "Could not save technician")) { setEditTech(null); setActionMessage({ text: isNew ? `${editTech.name.trim()} added` : "Technician saved", error: false }); await loadTechs(); } } finally { setSavingTech(false); }
   };
 
   const toggleTechActive = async (t: Technician) => {
@@ -395,6 +412,12 @@ export default function AdminPage() {
     if (!bTech || !bDate) return; setBBusy(true);
     try { if (await mutate("/api/admin/blocked-dates", json("POST", { technicianId: bTech, blockedDate: bDate, reason: bReason || null }), "Could not block that date")) { setBDate(""); setBReason(""); setActionMessage({ text: "Date blocked", error: false }); await loadBlocked(); } } finally { setBBusy(false); }
   };
+
+  const openDate = async () => {
+    if (!oTech || !oDate) return; setOBusy(true);
+    try { if (await mutate("/api/admin/open-dates", json("POST", { technicianId: oTech, openDate: oDate }), "Could not open that date")) { setActionMessage({ text: `${tName(oTech)} is open on ${fmtDate(oDate)}`, error: false }); setODate(""); await loadBlocked(); } } finally { setOBusy(false); }
+  };
+  const removeOpen = async (id: number) => { if (await mutate(`/api/admin/open-dates?id=${id}`, { method: "DELETE" }, "Could not remove that date")) loadBlocked(); };
 
   const closeStore = async () => {
     if (!cDate) return; setCBusy(true);
@@ -816,7 +839,16 @@ export default function AdminPage() {
         {/* ═══════════════ TECHNICIANS ═══════════════ */}
         {tab === "technicians" && (
           <section>
-            <h2 className="text-lg font-medium mb-4">Technicians</h2>
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-medium">Technicians</h2>
+              <button onClick={() => setEditTech({ ...NEW_TECH })} disabled={editTech !== null} className="h-9 px-4 bg-black text-white text-sm font-medium hover:bg-gray-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">Add technician</button>
+            </div>
+            {editTech && editTech.id === undefined && (
+              <div className="bg-white border border-black p-4 mb-6">
+                <h3 className="font-medium mb-4">New technician</h3>
+                <TechForm draft={editTech} onChange={setEditTech} onSave={saveTech} onCancel={() => setEditTech(null)} saving={savingTech} />
+              </div>
+            )}
             <div className="bg-[#f8f4f3] border border-[#eadfdb] p-5 mb-6">
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 mb-5">
                 <div><h3 className="font-medium">Shared calendar login</h3><p className="text-xs text-gray-500 mt-1">One read-only login for the whole technician team. Client names and phone numbers are never shared.</p></div>
@@ -844,45 +876,7 @@ export default function AdminPage() {
                 return (
                   <div key={t.id} className="bg-white border border-gray-200 p-4">
                     {editTech?.id === t.id ? (
-                      <div className="space-y-4">
-                        <div className="flex items-center justify-between">
-                          <h3 className="font-medium">{t.name}</h3>
-                          <span className="text-xs text-gray-400 uppercase">{t.category}</span>
-                        </div>
-                        <div>
-                          <label className={labelCls}>Available Days</label>
-                          <div className="flex flex-wrap gap-1.5">
-                            {DAY_LABELS.map((d, i) => (
-                              <button key={d} onClick={() => { const ds = editTech.availableDays.includes(i) ? editTech.availableDays.filter((x) => x !== i) : [...editTech.availableDays, i]; setEditTech({ ...editTech, availableDays: ds }); }} className={`h-8 px-3 text-xs border transition-colors ${editTech.availableDays.includes(i) ? "bg-black text-white border-black" : "border-gray-200 hover:border-gray-400"}`}>{d}</button>
-                            ))}
-                          </div>
-                        </div>
-                        {editTech.slotType === "range" && (
-                          <div className="grid grid-cols-3 gap-3">
-                            <div><label className={labelCls}>Start</label>
-                              <select value={(editTech.startTime || "").slice(0, 5)} onChange={(e) => setEditTech({ ...editTech, startTime: e.target.value })} className={inputCls}>
-                                <option value="">Select…</option>
-                                {TIME_OPTS.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}
-                              </select>
-                            </div>
-                            <div><label className={labelCls}>End</label>
-                              <select value={(editTech.endTime || "").slice(0, 5)} onChange={(e) => setEditTech({ ...editTech, endTime: e.target.value })} className={inputCls}>
-                                <option value="">Select…</option>
-                                {TIME_OPTS.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}
-                              </select>
-                            </div>
-                            <div><label className={labelCls}>Interval (min)</label><input type="number" value={editTech.slotInterval || 60} onChange={(e) => setEditTech({ ...editTech, slotInterval: parseInt(e.target.value) || 60 })} className={inputCls} /></div>
-                          </div>
-                        )}
-                        {editTech.slotType === "fixed" && (
-                          <div><label className={labelCls}>Fixed Slots</label><input type="text" value={(editTech.fixedSlots || []).join(",")} onChange={(e) => setEditTech({ ...editTech, fixedSlots: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) })} className={inputCls} placeholder="11:30,13:00,14:30" /></div>
-                        )}
-                        <label className="flex items-center gap-2 text-sm cursor-pointer"><input type="checkbox" checked={editTech.active} onChange={(e) => setEditTech({ ...editTech, active: e.target.checked })} />Active</label>
-                        <div className="flex gap-2 pt-1">
-                          <button onClick={saveTech} disabled={savingTech} className="h-9 px-4 bg-black text-white text-sm font-medium hover:bg-gray-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors">{savingTech ? "Saving…" : "Save"}</button>
-                          <button onClick={() => setEditTech(null)} disabled={savingTech} className="h-9 px-4 border border-gray-200 text-sm hover:bg-gray-50 disabled:opacity-50 transition-colors">Cancel</button>
-                        </div>
-                      </div>
+                      <TechForm draft={editTech} onChange={setEditTech} onSave={saveTech} onCancel={() => setEditTech(null)} saving={savingTech} />
                     ) : (
                       <div>
                         <div className="flex items-start justify-between mb-3">
@@ -892,6 +886,7 @@ export default function AdminPage() {
                               {t.category === "lashes" ? "Lash Tech" : "Nail Tech"}
                               {t.availableDays.length > 0 && ` · ${t.availableDays.sort().map((d) => DAY_LABELS[d]).join(", ")}`}
                               {t.slotType === "range" && t.startTime && ` · ${formatTime12h(t.startTime)}–${formatTime12h(t.endTime || "")}`}
+                              {t.slotType === "range" && Object.entries(t.dayHours || {}).map(([d, h]) => ` · ${DAY_LABELS[+d]} ${formatTime12h(h.start)}–${formatTime12h(h.end)}`).join("")}
                               {t.slotType === "fixed" && t.fixedSlots && ` · ${t.fixedSlots.map((s) => formatTime12h(s)).join(", ")}`}
                             </p>
                           </div>
@@ -903,7 +898,7 @@ export default function AdminPage() {
                             >
                               {togglingId === t.id ? "…" : t.active ? "Deactivate" : "Reactivate"}
                             </button>
-                            {techs.length > 0 && <button onClick={() => setEditTech({ ...t })} className="text-xs text-gray-400 hover:text-black transition-colors">Edit</button>}
+                            {techs.length > 0 && <button onClick={() => setEditTech({ ...t })} disabled={editTech !== null} className="text-xs text-gray-400 hover:text-black transition-colors">Edit</button>}
                             <button onClick={() => removeTech(t)} disabled={togglingId === t.id} className="text-xs text-gray-400 hover:text-red-600 transition-colors disabled:opacity-50">Remove</button>
                           </div>
                         </div>
@@ -927,23 +922,34 @@ export default function AdminPage() {
           <section>
             <h2 className="text-lg font-medium mb-4">Schedule & Closures</h2>
 
-            <div className="grid sm:grid-cols-2 items-stretch gap-3 mb-4">
-              {/* Block single tech */}
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 items-stretch gap-3 mb-4">
+              {/* Open single tech */}
               <div className="bg-white border border-gray-200 p-4 h-full flex flex-col">
-                <p className="text-xs text-gray-500 uppercase tracking-wider font-medium mb-1">Block a Technician</p>
-                <p className="text-[11px] leading-4 text-gray-400 mb-3 min-h-4">Blocks one technician for that day.</p>
+                <p className="text-xs text-gray-500 uppercase tracking-wider font-medium mb-1">Open a Technician</p>
+                <p className="text-[11px] leading-4 text-gray-400 mb-3 min-h-8">Takes bookings that day, even on a day off or a closed date.</p>
+                <div className="flex flex-1 flex-col gap-2">
+                  <select aria-label="Technician to open" value={oTech} onChange={(e) => setOTech(+e.target.value)} className={inputCls}><option value={0}>Technician…</option>{allT.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>
+                  <input aria-label="Date to open" type="date" value={oDate} onChange={(e) => setODate(e.target.value)} className={inputCls} />
+                  <button onClick={openDate} disabled={oBusy || !oTech || !oDate} className="mt-auto w-full h-9 bg-green-700 text-white text-sm font-medium hover:bg-green-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">{oBusy ? "Opening…" : "Open Date"}</button>
+                </div>
+              </div>
+
+              {/* Close single tech */}
+              <div className="bg-white border border-gray-200 p-4 h-full flex flex-col">
+                <p className="text-xs text-gray-500 uppercase tracking-wider font-medium mb-1">Close a Technician</p>
+                <p className="text-[11px] leading-4 text-gray-400 mb-3 min-h-8">No bookings for one technician that day.</p>
                 <div className="flex flex-1 flex-col gap-2">
                   <select value={bTech} onChange={(e) => setBTech(+e.target.value)} className={inputCls}><option value={0}>Technician…</option>{allT.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>
                   <input type="date" value={bDate} onChange={(e) => setBDate(e.target.value)} className={inputCls} />
                   <input type="text" value={bReason} onChange={(e) => setBReason(e.target.value)} placeholder="Reason (optional)" className={inputCls} />
-                  <button onClick={addBlock} disabled={bBusy || !bTech || !bDate} className="mt-auto w-full h-9 bg-black text-white text-sm font-medium hover:bg-gray-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">{bBusy ? "Adding…" : "Block Date"}</button>
+                  <button onClick={addBlock} disabled={bBusy || !bTech || !bDate} className="mt-auto w-full h-9 bg-black text-white text-sm font-medium hover:bg-gray-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">{bBusy ? "Closing…" : "Close Date"}</button>
                 </div>
               </div>
 
               {/* Close store */}
               <div className="bg-white border border-gray-200 p-4 h-full flex flex-col">
                 <p className="text-xs text-gray-500 uppercase tracking-wider font-medium mb-1">Close Store</p>
-                <p className="text-[11px] leading-4 text-gray-400 mb-3 min-h-4">Blocks every technician for that day.</p>
+                <p className="text-[11px] leading-4 text-gray-400 mb-3 min-h-8">No bookings for any technician that day.</p>
                 <div className="flex flex-1 flex-col gap-2">
                   <div className={`${inputCls} flex items-center bg-gray-50 text-gray-500`} aria-label="All technicians">All technicians</div>
                   <input type="date" value={cDate} onChange={(e) => setCDate(e.target.value)} className={inputCls} />
@@ -953,22 +959,24 @@ export default function AdminPage() {
               </div>
             </div>
 
-            {blocked.length === 0 ? <p className="text-gray-400 text-sm py-8 text-center">No blocked dates.</p> : (
+            {blocked.length + opened.length === 0 ? <p className="text-gray-400 text-sm py-8 text-center">No opened or closed dates coming up.</p> : (
               <div className="bg-white border border-gray-200 overflow-hidden"><div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead><tr className="bg-gray-50 border-b border-gray-100 text-xs uppercase tracking-wider text-gray-500">
                     <th className="text-left px-4 py-2.5 font-medium">Tech</th>
                     <th className="text-left px-4 py-2.5 font-medium">Date</th>
+                    <th className="text-left px-4 py-2.5 font-medium">Status</th>
                     <th className="text-left px-4 py-2.5 font-medium">Reason</th>
                     <th className="px-4 py-2.5 w-16"></th>
                   </tr></thead>
                   <tbody className="divide-y divide-gray-50">
-                    {blocked.map((b) => (
-                      <tr key={b.id}>
-                        <td className="px-4 py-2.5">{tName(b.technicianId)}</td>
-                        <td className="px-4 py-2.5">{fmtDate(b.blockedDate)}</td>
-                        <td className="px-4 py-2.5 text-gray-400">{b.reason || "—"}</td>
-                        <td className="px-4 py-2.5 text-right"><button onClick={() => removeBlock(b.id)} className="text-[11px] text-red-500 hover:underline">Remove</button></td>
+                    {scheduleRows.map((r) => (
+                      <tr key={`${r.open ? "o" : "b"}${r.id}`}>
+                        <td className="px-4 py-2.5">{tName(r.technicianId)}</td>
+                        <td className="px-4 py-2.5 whitespace-nowrap">{fmtDate(r.date)}</td>
+                        <td className="px-4 py-2.5"><span className={`text-xs font-medium ${r.open ? "text-green-700" : "text-red-600"}`}>{r.open ? "Open (extra day)" : "Closed"}</span></td>
+                        <td className="px-4 py-2.5 text-gray-400">{r.reason || "—"}</td>
+                        <td className="px-4 py-2.5 text-right"><button onClick={() => (r.open ? removeOpen(r.id) : removeBlock(r.id))} className="text-[11px] text-red-500 hover:underline">Remove</button></td>
                       </tr>
                     ))}
                   </tbody>

@@ -3,7 +3,8 @@ import { db } from "@/db";
 import { blockedDates, bookings, clients, services, technicians } from "@/db/schema";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { cleanupStaleBookings, DEPOSIT_HOLD_MS } from "@/lib/cleanupBookings";
-import { generateTimeSlots, isDayAvailable } from "@/lib/slots";
+import { generateTimeSlots, scheduleForDate } from "@/lib/slots";
+import { isDateOpened } from "@/lib/availability";
 import {
   isValidDate,
   isValidTime,
@@ -107,11 +108,11 @@ export async function POST(request: Request) {
       }
       const duration = selectedService.duration + selectedExtras.reduce((sum, item) => sum + item.duration, 0);
 
-      const day = new Date(`${bookingDate}T00:00:00Z`).getUTCDay();
+      const schedule = scheduleForDate(technician, bookingDate, await isDateOpened(tx, technicianId, bookingDate));
       if (
-        !isDayAvailable(technician, day) ||
-        !generateTimeSlots(technician).includes(normalizedTime) ||
-        !appointmentFitsSchedule(technician, normalizedTime)
+        !schedule ||
+        !generateTimeSlots(schedule).includes(normalizedTime) ||
+        !appointmentFitsSchedule(schedule, normalizedTime)
       ) {
         throw new BookingError("This time is outside the technician's working schedule", 400);
       }

@@ -2,12 +2,11 @@ import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { bookings, blockedDates } from "@/db/schema";
 import { eq, and } from "drizzle-orm";
-import { generateTimeSlots, isDayAvailable } from "@/lib/slots";
-import { getDay } from "date-fns";
+import { generateTimeSlots, scheduleForDate } from "@/lib/slots";
 import { cleanupStaleBookings } from "@/lib/cleanupBookings";
 import { parseId, isValidDate } from "@/lib/validate";
 import { appointmentFitsSchedule, hasBookingConflict } from "@/lib/bookingConflicts";
-import { findActiveTechnician, requestedDuration } from "@/lib/availability";
+import { findActiveTechnician, isDateOpened, requestedDuration } from "@/lib/availability";
 import { cairoNowParts } from "@/lib/cairoTime";
 import { checkRateLimit } from "@/lib/rateLimit";
 
@@ -39,11 +38,10 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Technician not found" }, { status: 404 });
   }
 
-  // Check if the date's day of week is available
-  const dateObj = new Date(dateStr + "T00:00:00");
-  const dayOfWeek = getDay(dateObj);
+  // A usual working weekday, or a date the salon opened specially
+  const schedule = scheduleForDate(tech, dateStr, await isDateOpened(db, techId, dateStr));
 
-  if (!isDayAvailable(tech, dayOfWeek)) {
+  if (!schedule) {
     return NextResponse.json({ slots: [], available: false, reason: "Day not available" });
   }
 
@@ -67,7 +65,7 @@ export async function GET(request: Request) {
   }
 
   // Generate all possible slots
-  const allSlots = generateTimeSlots(tech);
+  const allSlots = generateTimeSlots(schedule);
 
   // Get existing bookings for this technician on this date (both confirmed + pending)
   const existingBookings = await db
@@ -90,7 +88,7 @@ export async function GET(request: Request) {
   const slots = allSlots.map((slot) => ({
     time: slot,
     available:
-      appointmentFitsSchedule(tech, slot) &&
+      appointmentFitsSchedule(schedule, slot) &&
       !hasBookingConflict(occupied, slot, duration) &&
       (dateStr !== now.date || slot > now.time),
   }));

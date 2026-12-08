@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { format } from "date-fns";
-import { generateTimeSlots } from "@/lib/slots";
+import { generateTimeSlots, scheduleForDate } from "@/lib/slots";
 import { formatTime12h } from "@/lib/timeFormat";
 import { toWhatsAppNumber } from "@/lib/whatsapp";
 import { WhatsAppIcon } from "@/components/PaymentContact";
@@ -47,10 +47,12 @@ export default function BookingDrawer({ row, techs, af, onClose, onSaved, onRemi
   );
   const timeOptions = useMemo(() => {
     const tech = techs.find((t) => t.id === form.technicianId);
-    const slots = new Set(tech ? generateTimeSlots(tech) : []);
+    // Hours can differ by weekday, so the times follow the chosen date.
+    const schedule = tech && form.date ? scheduleForDate(tech, form.date, true) || tech : tech;
+    const slots = new Set(schedule ? generateTimeSlots(schedule) : []);
     slots.add(form.time); // never drop the booking's current time from the list
     return [...slots].sort();
-  }, [techs, form.technicianId, form.time]);
+  }, [techs, form.technicianId, form.time, form.date]);
 
   const changes: Record<string, unknown> = {};
   if (form.status !== original.status) changes.status = form.status;
