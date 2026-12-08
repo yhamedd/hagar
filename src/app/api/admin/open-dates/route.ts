@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { blockedDates, openDates, technicians } from "@/db/schema";
-import { and, asc, eq, gte, isNull } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull } from "drizzle-orm";
 import { cairoNowParts } from "@/lib/cairoTime";
 import { getSession } from "@/lib/auth";
-import { parseId, isValidDate } from "@/lib/validate";
+import { parseId, readDateList } from "@/lib/validate";
 import { weekdayOf } from "@/lib/slots";
 
 /** Upcoming dates opened for a technician outside their usual weekdays. */
@@ -18,18 +18,18 @@ export async function GET() {
 }
 
 /**
- * Opens one date for a technician: lifts a block on it, and if it is not one
- * of their usual weekdays, records it as a special working day.
+ * Opens one date, or several (`openDates`), for a technician: lifts any block
+ * on them, and records those that are not usual weekdays as special working days.
  */
 export async function POST(request: Request) {
   if (!(await getSession())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const body = await request.json().catch(() => ({}));
   const technicianId = typeof body.technicianId === "number" ? body.technicianId : 0;
-  const openDate = body.openDate;
+  const dates = readDateList(body.openDates, body.openDate);
   if (!technicianId) return NextResponse.json({ error: "Technician ID is required" }, { status: 400 });
-  if (!isValidDate(openDate)) return NextResponse.json({ error: "Valid date (yyyy-MM-dd) is required" }, { status: 400 });
-  if (openDate < cairoNowParts().date) return NextResponse.json({ error: "That date has already passed" }, { status: 400 });
+  if (!dates) return NextResponse.json({ error: "Valid dates (yyyy-MM-dd) are required, at most 120 at a time" }, { status: 400 });
+  if (dates[0] < cairoNowParts().date) return NextResponse.json({ error: "That date has already passed" }, { status: 400 });
 
   const rows = await db.select().from(technicians)
     .where(and(eq(technicians.id, technicianId), isNull(technicians.removedAt))).limit(1);
@@ -37,14 +37,14 @@ export async function POST(request: Request) {
   if (!tech) return NextResponse.json({ error: "Technician not found" }, { status: 404 });
 
   const unblocked = await db.delete(blockedDates)
-    .where(and(eq(blockedDates.technicianId, technicianId), eq(blockedDates.blockedDate, openDate)))
+    .where(and(eq(blockedDates.technicianId, technicianId), inArray(blockedDates.blockedDate, dates)))
     .returning({ id: blockedDates.id });
 
-  const usualDay = tech.availableDays.includes(weekdayOf(openDate));
-  if (!usualDay) {
-    await db.insert(openDates).values({ technicianId, openDate }).onConflictDoNothing();
+  const extraDays = dates.filter((date) => !tech.availableDays.includes(weekdayOf(date)));
+  if (extraDays.length) {
+    await db.insert(openDates).values(extraDays.map((openDate) => ({ technicianId, openDate }))).onConflictDoNothing();
   }
-  return NextResponse.json({ success: true, unblocked: unblocked.length > 0, extraDay: !usualDay });
+  return NextResponse.json({ success: true, unblocked: unblocked.length, extraDays: extraDays.length });
 }
 
 export async function DELETE(request: Request) {

@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
 import { db } from "@/db";
 import { blockedDates, openDates, technicians } from "@/db/schema";
-import { and, asc, eq, gte } from "drizzle-orm";
+import { and, asc, eq, gte, inArray } from "drizzle-orm";
 import { cairoNowParts } from "@/lib/cairoTime";
 import { getSession } from "@/lib/auth";
-import { parseId, isValidDate, sanitizeText } from "@/lib/validate";
+import { parseId, readDateList, sanitizeText } from "@/lib/validate";
 
 export async function GET(request: Request) {
   const session = await getSession();
@@ -30,14 +30,15 @@ export async function POST(request: Request) {
 
   const body = await request.json();
   const technicianId = typeof body.technicianId === "number" ? body.technicianId : 0;
-  const blockedDate = body.blockedDate;
+  // One date, or several at once (`blockedDates`) to close a run of days.
+  const dates = readDateList(body.blockedDates, body.blockedDate);
   const reason = sanitizeText(body.reason, 255) || null;
 
   if (!technicianId) {
     return NextResponse.json({ error: "Technician ID is required" }, { status: 400 });
   }
-  if (!isValidDate(blockedDate)) {
-    return NextResponse.json({ error: "Valid date (yyyy-MM-dd) is required" }, { status: 400 });
+  if (!dates) {
+    return NextResponse.json({ error: "Valid dates (yyyy-MM-dd) are required, at most 120 at a time" }, { status: 400 });
   }
 
   // Verify technician exists
@@ -52,18 +53,18 @@ export async function POST(request: Request) {
   }
 
   // Closing wins: a date opened specially for this technician is no longer open.
-  await db.delete(openDates).where(and(eq(openDates.technicianId, technicianId), eq(openDates.openDate, blockedDate)));
+  await db.delete(openDates).where(and(eq(openDates.technicianId, technicianId), inArray(openDates.openDate, dates)));
 
   const result = await db
     .insert(blockedDates)
-    .values({ technicianId, blockedDate, reason })
+    .values(dates.map((blockedDate) => ({ technicianId, blockedDate, reason })))
     .onConflictDoUpdate({
       target: [blockedDates.technicianId, blockedDates.blockedDate],
       set: { reason },
     })
     .returning();
 
-  return NextResponse.json(result[0]);
+  return NextResponse.json(Array.isArray(body.blockedDates) ? result : result[0]);
 }
 
 export async function DELETE(request: Request) {

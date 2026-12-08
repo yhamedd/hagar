@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useMemo } from "react";
-import { addDays, addMonths, addWeeks, endOfMonth, endOfWeek, format, startOfMonth, startOfWeek } from "date-fns";
+import { addDays, addMonths, addWeeks, eachDayOfInterval, endOfMonth, endOfWeek, format, parseISO, startOfMonth, startOfWeek } from "date-fns";
 import { formatTime12h } from "@/lib/timeFormat";
 import { generateTimeSlots, scheduleForDate } from "@/lib/slots";
 import type { ServiceCatalogItem } from "@/lib/serviceCatalog";
@@ -74,6 +74,20 @@ function LoginForm({ onSuccess }: { onSuccess: () => void }) {
 // ────────────────────────────────────────────────────────
 // Admin Page
 // ────────────────────────────────────────────────────────
+/** First day, plus an optional last day to cover a run of days. */
+function DateRange({ label, from, to, onFrom, onTo }: { label: string; from: string; to: string; onFrom: (v: string) => void; onTo: (v: string) => void }) {
+  return (
+    <div className="grid grid-cols-2 gap-2">
+      <label className="block min-w-0"><span className="block text-[11px] text-gray-400 mb-1">First day</span>
+        <input aria-label={`First day to ${label}`} type="date" value={from} onChange={(e) => onFrom(e.target.value)} className={`${inputCls} !px-2`} />
+      </label>
+      <label className="block min-w-0"><span className="block text-[11px] text-gray-400 mb-1">Last day (optional)</span>
+        <input aria-label={`Last day to ${label}`} type="date" value={to} min={from || undefined} onChange={(e) => onTo(e.target.value)} className={`${inputCls} !px-2`} />
+      </label>
+    </div>
+  );
+}
+
 export default function AdminPage() {
   const [auth, setAuth] = useState<"loading" | "login" | "ok">("loading");
   const [tab, setTab] = useState<Tab>("overview");
@@ -91,6 +105,10 @@ export default function AdminPage() {
   const [opened, setOpened] = useState<OpenDate[]>([]);
   const [oTech, setOTech] = useState(0);
   const [oDate, setODate] = useState("");
+  // Optional last day, to open or close a run of days in one go.
+  const [oDateTo, setODateTo] = useState("");
+  const [bDateTo, setBDateTo] = useState("");
+  const [cDateTo, setCDateTo] = useState("");
   const [oBusy, setOBusy] = useState(false);
   const [serviceCatalog, setServiceCatalog] = useState<ServiceCatalogItem[]>([]);
   const [stats, setStats] = useState<AdminStats | null>(null);
@@ -408,22 +426,38 @@ export default function AdminPage() {
     } finally { setPortalBusy(false); }
   };
 
+  /** Every day from `from` to `to`; null (with a message) when the range is invalid. */
+  const dateRange = (from: string, to: string): string[] | null => {
+    if (!to || to === from) return [from];
+    if (to < from) { setActionMessage({ text: "The last day must be after the first day", error: true }); return null; }
+    const days = eachDayOfInterval({ start: parseISO(from), end: parseISO(to) }).map((d) => format(d, "yyyy-MM-dd"));
+    if (days.length > 120) { setActionMessage({ text: "Choose at most 120 days at a time", error: true }); return null; }
+    return days;
+  };
+  const rangeLabel = (days: string[]) => (days.length === 1 ? fmtDate(days[0]) : `${fmtDate(days[0])} – ${fmtDate(days[days.length - 1])} (${days.length} days)`);
+
   const addBlock = async () => {
-    if (!bTech || !bDate) return; setBBusy(true);
-    try { if (await mutate("/api/admin/blocked-dates", json("POST", { technicianId: bTech, blockedDate: bDate, reason: bReason || null }), "Could not block that date")) { setBDate(""); setBReason(""); setActionMessage({ text: "Date blocked", error: false }); await loadBlocked(); } } finally { setBBusy(false); }
+    if (!bTech || !bDate) return;
+    const days = dateRange(bDate, bDateTo); if (!days) return;
+    setBBusy(true);
+    try { if (await mutate("/api/admin/blocked-dates", json("POST", { technicianId: bTech, blockedDates: days, reason: bReason || null }), "Could not close those dates")) { setBDate(""); setBDateTo(""); setBReason(""); setActionMessage({ text: `${tName(bTech)} is closed on ${rangeLabel(days)}`, error: false }); await loadBlocked(); } } finally { setBBusy(false); }
   };
 
   const openDate = async () => {
-    if (!oTech || !oDate) return; setOBusy(true);
-    try { if (await mutate("/api/admin/open-dates", json("POST", { technicianId: oTech, openDate: oDate }), "Could not open that date")) { setActionMessage({ text: `${tName(oTech)} is open on ${fmtDate(oDate)}`, error: false }); setODate(""); await loadBlocked(); } } finally { setOBusy(false); }
+    if (!oTech || !oDate) return;
+    const days = dateRange(oDate, oDateTo); if (!days) return;
+    setOBusy(true);
+    try { if (await mutate("/api/admin/open-dates", json("POST", { technicianId: oTech, openDates: days }), "Could not open those dates")) { setActionMessage({ text: `${tName(oTech)} is open on ${rangeLabel(days)}`, error: false }); setODate(""); setODateTo(""); await loadBlocked(); } } finally { setOBusy(false); }
   };
   const removeOpen = async (id: number) => { if (await mutate(`/api/admin/open-dates?id=${id}`, { method: "DELETE" }, "Could not remove that date")) loadBlocked(); };
 
   const closeStore = async () => {
-    if (!cDate) return; setCBusy(true);
+    if (!cDate) return;
+    const days = dateRange(cDate, cDateTo); if (!days) return;
+    setCBusy(true);
     try {
-      const results = await Promise.all(allT.map((t) => mutate("/api/admin/blocked-dates", json("POST", { technicianId: t.id, blockedDate: cDate, reason: cReason.trim() || "Store closed" }), "Could not close the store for that date")));
-      if (results.every(Boolean)) { setCDate(""); setCReason(""); setActionMessage({ text: "Store closed for that date", error: false }); }
+      const results = await Promise.all(allT.map((t) => mutate("/api/admin/blocked-dates", json("POST", { technicianId: t.id, blockedDates: days, reason: cReason.trim() || "Store closed" }), "Could not close the store for those dates")));
+      if (results.every(Boolean)) { setCDate(""); setCDateTo(""); setCReason(""); setActionMessage({ text: `Store closed on ${rangeLabel(days)}`, error: false }); }
       await loadBlocked();
     } finally { setCBusy(false); }
   };
@@ -926,33 +960,33 @@ export default function AdminPage() {
               {/* Open single tech */}
               <div className="bg-white border border-gray-200 p-4 h-full flex flex-col">
                 <p className="text-xs text-gray-500 uppercase tracking-wider font-medium mb-1">Open a Technician</p>
-                <p className="text-[11px] leading-4 text-gray-400 mb-3 min-h-8">Takes bookings that day, even on a day off or a closed date.</p>
+                <p className="text-[11px] leading-4 text-gray-400 mb-3 min-h-8">Takes bookings on those days, even days off or closed dates.</p>
                 <div className="flex flex-1 flex-col gap-2">
                   <select aria-label="Technician to open" value={oTech} onChange={(e) => setOTech(+e.target.value)} className={inputCls}><option value={0}>Technician…</option>{allT.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>
-                  <input aria-label="Date to open" type="date" value={oDate} onChange={(e) => setODate(e.target.value)} className={inputCls} />
-                  <button onClick={openDate} disabled={oBusy || !oTech || !oDate} className="mt-auto w-full h-9 bg-green-700 text-white text-sm font-medium hover:bg-green-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">{oBusy ? "Opening…" : "Open Date"}</button>
+                  <DateRange label="open" from={oDate} to={oDateTo} onFrom={setODate} onTo={setODateTo} />
+                  <button onClick={openDate} disabled={oBusy || !oTech || !oDate} className="mt-auto w-full h-9 bg-green-700 text-white text-sm font-medium hover:bg-green-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">{oBusy ? "Opening…" : oDateTo && oDateTo !== oDate ? "Open Dates" : "Open Date"}</button>
                 </div>
               </div>
 
               {/* Close single tech */}
               <div className="bg-white border border-gray-200 p-4 h-full flex flex-col">
                 <p className="text-xs text-gray-500 uppercase tracking-wider font-medium mb-1">Close a Technician</p>
-                <p className="text-[11px] leading-4 text-gray-400 mb-3 min-h-8">No bookings for one technician that day.</p>
+                <p className="text-[11px] leading-4 text-gray-400 mb-3 min-h-8">No bookings for one technician on those days.</p>
                 <div className="flex flex-1 flex-col gap-2">
                   <select value={bTech} onChange={(e) => setBTech(+e.target.value)} className={inputCls}><option value={0}>Technician…</option>{allT.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>
-                  <input type="date" value={bDate} onChange={(e) => setBDate(e.target.value)} className={inputCls} />
+                  <DateRange label="close" from={bDate} to={bDateTo} onFrom={setBDate} onTo={setBDateTo} />
                   <input type="text" value={bReason} onChange={(e) => setBReason(e.target.value)} placeholder="Reason (optional)" className={inputCls} />
-                  <button onClick={addBlock} disabled={bBusy || !bTech || !bDate} className="mt-auto w-full h-9 bg-black text-white text-sm font-medium hover:bg-gray-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">{bBusy ? "Closing…" : "Close Date"}</button>
+                  <button onClick={addBlock} disabled={bBusy || !bTech || !bDate} className="mt-auto w-full h-9 bg-black text-white text-sm font-medium hover:bg-gray-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">{bBusy ? "Closing…" : bDateTo && bDateTo !== bDate ? "Close Dates" : "Close Date"}</button>
                 </div>
               </div>
 
               {/* Close store */}
               <div className="bg-white border border-gray-200 p-4 h-full flex flex-col">
                 <p className="text-xs text-gray-500 uppercase tracking-wider font-medium mb-1">Close Store</p>
-                <p className="text-[11px] leading-4 text-gray-400 mb-3 min-h-8">No bookings for any technician that day.</p>
+                <p className="text-[11px] leading-4 text-gray-400 mb-3 min-h-8">No bookings for any technician on those days.</p>
                 <div className="flex flex-1 flex-col gap-2">
                   <div className={`${inputCls} flex items-center bg-gray-50 text-gray-500`} aria-label="All technicians">All technicians</div>
-                  <input type="date" value={cDate} onChange={(e) => setCDate(e.target.value)} className={inputCls} />
+                  <DateRange label="close the store" from={cDate} to={cDateTo} onFrom={setCDate} onTo={setCDateTo} />
                   <input type="text" value={cReason} onChange={(e) => setCReason(e.target.value)} placeholder="Reason (e.g. Holiday)" className={inputCls} />
                   <button onClick={closeStore} disabled={cBusy || !cDate} className="mt-auto w-full h-9 bg-red-600 text-white text-sm font-medium hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">{cBusy ? "Closing…" : "Close Store"}</button>
                 </div>

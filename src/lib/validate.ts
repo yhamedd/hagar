@@ -36,6 +36,16 @@ export function isValidDate(v: unknown): v is string {
   return parsed.getUTCFullYear() === year && parsed.getUTCMonth() === month - 1 && parsed.getUTCDate() === day;
 }
 
+/**
+ * Reads one date or a list of dates from a request, de-duplicated and sorted.
+ * Returns null when any entry is not a valid date or the list is empty or too long.
+ */
+export function readDateList(list: unknown, single: unknown, max = 120): string[] | null {
+  const values = Array.isArray(list) ? list : [single];
+  if (!values.length || values.length > max || !values.every(isValidDate)) return null;
+  return [...new Set(values as string[])].sort();
+}
+
 /** Returns true when the value looks like HH:mm or HH:mm:ss with valid ranges */
 export function isValidTime(v: unknown): v is string {
   if (typeof v !== "string") return false;
