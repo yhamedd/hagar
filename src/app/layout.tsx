@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
+import GoogleTag from "@/components/GoogleTag";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -11,7 +12,7 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" data-scroll-behavior="smooth">
-      <body className="bg-white text-black antialiased">{children}</body>
+      <body className="bg-white text-black antialiased">{children}<GoogleTag /></body>
     </html>
   );
 }

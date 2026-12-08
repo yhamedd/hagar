@@ -10,6 +10,10 @@ export const SITE = {
   reviewUrl: "https://g.page/review/hagarlashes",
   depositEgp: 1000,
   depositHoldHours: 12,
+  // Google Ads tag for the salon's Ads account. The label identifies the
+  // "booking made" "Booking completed (site)" conversion action in that account.
+  googleAdsId: "AW-18448252469",
+  googleAdsBookingLabel: "PkkoCK2_gsgdELX859xE",
   lateGraceMinutes: 20,
 } as const;
 

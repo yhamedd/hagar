@@ -1,5 +1,6 @@
 "use client";
 
+import { trackBooking } from "@/lib/analytics";
 import { useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
@@ -155,6 +156,7 @@ export default function BookingApp() {
             updateBooking={updateBooking}
             onSubmit={(result: Record<string, unknown>) => {
               setBookingResult(result);
+              trackBooking({ id: result.bookingId, value: result.price });
               setStep("confirmation");
             }}
             onBack={goBack}
